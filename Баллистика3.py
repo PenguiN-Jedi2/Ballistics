@@ -70,7 +70,8 @@ t_к2 = G_т2 / G_р_2
 
 # Время полета 1 ступени
 dt = 1
-t = np.arange(0, t_к1 + dt, dt)
+t1 = np.arange(0, t_к1 + dt, dt)
+t2 = np.arange(0, t_к2 + dt, dt)
 
 h_к = 300e3  # Приближенная высота активного участка, м
 l_к = 600e3  # Приближенная дальность активного участка, м
@@ -88,16 +89,16 @@ theta_м1 = theta_м_опт + 10 * deg
 var_theta_к1 = theta_м1
 
 
-def var_theta_func(var_theta_к1, t1, t):
+def var_theta_func(var_theta_н1, var_theta_к1, th, t):
     t_end = t[-1]
 
     var_theta = np.zeros_like(t)
     for i in range(len(t)):
-        if 0 <= t[i] <= t1:
-            var_theta[i] = 90 * deg
+        if 0 <= t[i] <= th:
+            var_theta[i] = var_theta_н1
         else:
-            var_theta[i] = (90*deg - var_theta_к1) / \
-                (t_end - t1)**2 * (t_end - t[i])**2 + var_theta_к1
+            var_theta[i] = (var_theta_н1 - var_theta_к1) / \
+                (t_end - th)**2 * (t_end - t[i])**2 + var_theta_к1
 
     return var_theta
 
@@ -135,13 +136,27 @@ def calculate_Cx(M, h):
     return Cx
 
 
+def calculate_Cy_alpha(M):
+    if 0 <= M < 0.25:
+        Cy_alpha = 2.8
+    elif 0.25 <= M < 1.1:
+        Cy_alpha = 2.9 + 0.447 * (M - 0.25)
+    elif 1.1 <= M < 1.6:
+        Cy_alpha = 3.18 - 0.66 * (M - 1.1)
+    elif 1.6 <= M < 3.55:
+        Cy_alpha = 2.85 + 0.35 * (M - 1.6)
+    else:
+        Cy_alpha = 3.55
+    return Cy_alpha
+
+
 # Время вертикального полета, с
-t1 = 4
+th = 4
 
-var_theta_len = var_theta_func(var_theta_к1, t1, t)
+var_theta_len = var_theta_func(90*deg, var_theta_к1, th, t1)
 
 
-def var_theta_t(time):
+def var_theta_t(time, t):
     idx_t = np.abs(t - time).argmin()
     return var_theta_len[idx_t]
 
@@ -151,18 +166,24 @@ def derivatives(time, vec):
     V = vec[0]
     y = vec[1]
     x = vec[2]
-    # theta = vec[3]
+    theta = vec[3]
 
     # Текущая масса ракеты
     m = G_01 - G_р_1 * time
 
     # Угол тангажа
-    var_theta = var_theta_t(time)
+    var_theta = var_theta_t(time, t1)
     # print(var_theta/deg)
 
+    # Центральный угол
+    beta = np.arctan(x/(Rz + y))
+
     # Угол наклона вектора скорости к местному горизонту
-    # theta_м = theta
-    theta_м = var_theta
+    # theta = var_theta
+    theta_м = beta + theta
+
+    # Угол атаки
+    alpha = var_theta - theta
 
     # Высота ракеты над поверхностью земли
     h = np.sqrt(x**2 + (Rz + y)**2) - Rz
@@ -184,16 +205,21 @@ def derivatives(time, vec):
 
     # Коэффициент лобового сопротивления
     Cx = calculate_Cx(M, h)
-
+    Cy_alpha = calculate_Cy_alpha(M)
     # Лобовое сопротивление
     X = Cx * q * S_м
+    Y = Cy_alpha * q * S_м * alpha
 
-    dV_dt = (P - X) / m - g * np.sin(theta_м)
-    dy_dt = V * np.sin(var_theta)
-    dx_dt = V * np.cos(var_theta)
-    theta = var_theta
+    dV_dt = (P * np.cos(alpha) - X) / m - g * np.sin(theta_м)
+    dy_dt = V * np.sin(theta)
+    dx_dt = V * np.cos(theta)
+    if V == 0:
+        dtheta_dt = 0
+    else:
+        dtheta_dt = 1 / (m * V) * (P * np.sin(alpha) + Y) - \
+            g/V * np.cos(theta_м)
 
-    return np.array([dV_dt, dy_dt, dx_dt])
+    return np.array([dV_dt, dy_dt, dx_dt, dtheta_dt])
 
 
 def rk4_system(func, y0, t, h):
@@ -222,15 +248,21 @@ def rk4_system(func, y0, t, h):
     return t, y
 
 
-y0 = np.array([0, 0, 0])
+def separation(sep_time):
+
+    pass
 
 
-t, y = rk4_system(derivatives, y0, t, dt)
+y0 = np.array([0, 0, 0, var_theta_len[0]])
 
+
+t1, y = rk4_system(derivatives, y0, t1, dt)
+
+t = t1
 V = y[:, 0]
 Y = y[:, 1]
 X = y[:, 2]
-theta = var_theta_len
+theta = y[:, 3]
 
 h = np.sqrt(X**2 + (Rz + Y)**2) - Rz
 htot = h/1000_000 + Rz/1000_000
@@ -242,6 +274,14 @@ a = np.zeros_like(t, dtype=np.float32)
 for i in range(len(t)):
     p[i], rho[i], a[i] = calculate_atm(h[i])
 
+# Центральный угол
+beta = np.arctan(X/(Rz + Y))
+
+# Угол атаки
+alpha = var_theta_len - theta
+
+# Дальность полета 1 ступени
+l_к1 = Rz * beta[-1]
 
 # Тяга
 P = P_п1 - Sa_p0 * p/p0
@@ -258,28 +298,49 @@ theta_plot = np.linspace(0, 2*np.pi, t.shape[0])
 
 fig = plt.figure(figsize=(10, 8))
 ax1 = fig.add_subplot(3, 2, 1)
+ax1.grid(True, linestyle=":")
 ax1.plot(t, h/1000)
 ax1.set(xlabel="t, с", ylabel="Высота h, км")
 
-# TODO заменить тангаж на бету
 ax2 = fig.add_subplot(3, 2, 2, projection='polar')
 ax2.plot(theta_plot, Rz_plot)
-ax2.plot(var_theta_len, htot)
+ax2.plot(beta, htot)
 ax2.set(xlabel="theta")
 
 ax3 = fig.add_subplot(3, 2, 3)
-ax3.plot(t, V/1000)
+ax3.grid(True, linestyle=":")
+twin1 = ax3.twinx()
+
+p1, = ax3.plot(t, V/1000, label="Скорость, км/с")
+p2, = twin1.plot(t, M, label="Число Маха", color="orange")
+
 ax3.set(xlabel="t, с", ylabel="Относительная скорость, км/с")
+twin1.set(ylabel="Число маха")
+
+ax3.yaxis.label.set_color(p1.get_color())
+twin1.yaxis.label.set_color(p2.get_color())
+
+ax3.tick_params(axis='y', colors=p1.get_color())
+twin1.tick_params(axis='y', colors=p2.get_color())
+
+ax3.legend(handles=[p1, p2])
 
 ax4 = fig.add_subplot(3, 2, 4)
+ax4.grid(True, linestyle=":")
 ax4.plot(t, P/1000)
 ax4.set(xlabel="t, с", ylabel="Тяга, т")
 
 ax5 = fig.add_subplot(3, 2, 5)
-ax5.plot(t, var_theta_len/deg)
-ax5.set(xlabel="t, с", ylabel="Угол тангажа, град")
+ax5.grid(True, linestyle=":")
+ax5.grid(True, linestyle=":")
+ax5.plot(t, var_theta_len/deg, label="Тангаж")
+ax5.plot(t, beta/deg, label="Центральный угол")
+ax5.plot(t, alpha/deg, label="Угол атаки")
+ax5.set(xlabel="t, с", ylabel="Углы, град")
+ax5.legend()
 
 ax6 = fig.add_subplot(3, 2, 6)
+ax6.grid(True, linestyle=":")
 ax6.plot(X/1000, Y/1000)
 ax6.set(xlabel="Дальность полета X, км", ylabel="Высота полета Y, км")
 
@@ -312,6 +373,8 @@ def stats():
     print(
         f"Скорость в конце активного участка 1 ступени: {V[-1]/1000:.2f} км/c")
     print(f"Дальность полета 1 ступени X: {X[-1]/1000:.2f} км")
+    print(
+        f"Фактическая дальность полета 1 ступени по дуге: {l_к1/1000:.2f} км")
 
 
 stats()

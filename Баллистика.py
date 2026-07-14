@@ -1,155 +1,83 @@
 import numpy as np
 from scipy.integrate import solve_ivp
 import matplotlib.pyplot as plt
+import pandas as pd
 
-Rz = 6371e3
-g0 = 9.81
-rho0 = 1.2754
-hscale = 10.4e3
+# Константы
+Rz = 6_371.1e3  # Радиус Земли, м
+g0 = 9.81  # Ускорение свободного падения на земле, м/с2
+rho0 = 1.2754  # Плотность воздуха на земле, кг/м3
 
 deg = np.pi / 180
 
-CD = 0.3
 
-diam = 3.05  # м, Диаметр ракеты
-Sm = np.pi / 4 * diam**2  # м2, Площадь миделя
-Mт = 111_130  # кг, масса топлива
-Mпн = 32_000  # кг, масса ПН
-Mконст = 6_736  # кг, масса конструкции
-m0 = Mт + Mпн + Mконст
+class rocket():
+    def __init__(self) -> None:
+        self.G_01 = 75_000  # Стартовая масса, кг
+        self.P_уд_п1 = 325  # Удельный импульс тяги в пустоте 1 ступени, с
+        self.P_уд_п2 = 345  # Удельный импульс тяги в пустоте 2 ступени, с
+        self.mu_сум = 0.08  # Суммарный относительный конечный вес
+        self.nu_01 = 0.65  # Начальное отношение веса к тяге 1 ступени
+        self.P_м1 = 110_000  # Нагрузка на мидель ракеты, кг/м2
+        self.nu_п2 = 0.75
+        self.lambda_1 = 1.4  # Отношение конечных весов ступеней
+        self.lambda_2 = 1.25  # Отношение удельных тяг в пустоте и на земле для 1 ступени
+        self.lambda_3 = 0.275  # Отношение начальных весов ступеней
+        self.P_м1 = 8_505  # Нагрузка на мидель ракеты, кг/м2
 
-t_burn = 356
-m_dot = Mт / t_burn
-P_0 = 1_900_000  # Н, тяга
-h_turn = 1000  # м, высота начала разворота
+        self.L = 8_000e3  # Ожидаемая дальность, м
 
-t_max = 1400
-v0 = 0
-psi0 = 0. * deg
-theta0 = 0
-h0 = 0
+        self.h_к = 300e3  # Приближенная высота активного участка, м
+        self.l_к = 600e3  # Приближенная дальность активного участка, м
 
+        self.dt = 1
 
-def derivatives(t, y):
-    v = y[0]
-    psi = y[1]
-    theta = y[2]
-    h = y[3]
+    def pre_calc(self):
+        # Тяга 1 ступени, кг
+        self.P_01 = self.G_01 * 1/self.nu_01
 
-    g = g0/(1+h/Rz)**2
-    rho = rho0 * np.exp(-h/hscale)
-    D = 1/2 * rho * v**2 * Sm * CD * 0
+        # Стартовый вес второй ступени, кг
+        self.G_02 = self.G_01 * self.lambda_3
 
-    if t < t_burn:
-        m = m0 - m_dot*t
-        P = P_0
-    else:
-        m = m0 - m_dot*t_burn
-        P = 0
+        # Тяга в пустоте 2 ступени, кг
+        self.P_п2 = self.G_02 / self.nu_п2
 
-    if h <= h_turn:
-        psi_dot = 0
-        v_dot = P/m - D/m - g
-        theta_dot = 0
-        h_dot = v
-    else:
-        phi_dot = g * np.sin(psi) / v
-        v_dot = P / m - D/m - g*np.cos(psi)
-        h_dot = v * np.cos(psi)
-        theta_dot = v * np.sin(psi) / (Rz + h)
-        psi_dot = phi_dot - theta_dot
-    return np.array([v_dot, psi_dot, theta_dot, h_dot])
+        # Площадь миделя ракеты
+        self.S_м = self.G_01 / self.P_м1
 
+        # Относительный конечный вес 1 и 2 ступени
+        self.mu_к1 = np.sqrt(self.lambda_1 * self.mu_сум)
+        self.mu_к2 = self.mu_к1 / self.lambda_1
 
-""" sol = solve_ivp(derivatives, [0, t_max],
-                [v0, psi0, theta0, h0], max_step=0.5, method='RK45', rtol=1e-8,
-                atol=1e-10) """
+        # Конечная масса ступеней, кг
+        self.G_к1 = self.G_01 * self.mu_к1
+        self.G_к2 = self.G_02 * self.mu_к2
 
+        # Масса конструкции 1 ступени, кг
+        self.G_отбр = self.G_к1 - self.G_02
 
-def rk4_system(func, t_span, y0, h):
-    """
-    Для систем дифференциальных уравнений
-    """
-    t0, t_end = t_span
-    t = np.arange(t0, t_end + h, h)
+        # Масса топлива, кг
+        self.G_т1 = self.G_01 - self.G_к1
+        self.G_т2 = self.G_02 - self.G_к2
 
-    # Преобразуем в массив
-    y0 = np.asarray(y0, dtype=float)
+        # Удельный импульс тяги на земле 1 ступени, с
+        self.P_уд_01 = self.P_уд_п1 / self.lambda_2
 
-    n_vars = len(y0)
-    y = np.zeros((len(t), n_vars))
-    y[0] = y0
+        # Массовый расход, кг/с
+        self.G_р_1 = self.P_01 / self.P_уд_01
+        self.G_р_2 = self.P_п2 / self.P_уд_п2
 
-    for i in range(len(t) - 1):
-        ti = t[i]
-        yi = y[i]
+        # Тяга 1 ступени в пустоте
+        self.P_п1 = self.P_уд_п1 * self.G_р_1
 
-        k1 = func(ti, yi)
-        k2 = func(ti + h/2, yi + h * k1 / 2)
-        k3 = func(ti + h/2, yi + h * k2 / 2)
-        k4 = func(ti + h, yi + h * k3)
+        # Разница между тягой в пустоте и тягой на земле 1 ступени
+        self.Sa_p0 = self.P_п1 - self.P_01
 
-        y[i+1] = yi + h * (k1 + 2*k2 + 2*k3 + k4) / 6
+        # Время работы двигателя, c
+        self.t_к1 = self.G_т1 / self.G_р_1
+        self.t_к2 = self.G_т2 / self.G_р_2
 
-    return t, y
+        # Время полета 1 ступени
 
-
-y0 = np.array([v0, psi0, theta0, h0])
-
-
-t, y = rk4_system(derivatives, [0, t_max], y0, 0.5)
-
-vrel = np.abs(y[:, 0]/1000)
-# vabs = vrel + Rz * omega/1000
-psi = y[:, 1]
-psi_deg = psi / deg
-theta = y[:, 2]
-dr = theta*Rz/1000
-h = y[:, 3]/1000
-htot = h + Rz/1000
-
-
-""" vrel = np.abs(sol.y[0]/1000)
-# vabs = vrel + Rz * omega/1000
-psi = sol.y[1]
-psi_deg = psi / deg
-theta = sol.y[2]
-dr = theta*Rz/1000
-h = sol.y[3]/1000
-htot = h + Rz/1000
-t = sol.t """
-
-# print(dr[0:1000]/deg)
-
-Rz_plot = np.zeros_like(t) + Rz/1000
-theta_plot = np.linspace(0, 2*np.pi, t.shape[0])
-
-
-fig = plt.figure(figsize=(10, 8))
-ax1 = fig.add_subplot(3, 2, 1)
-ax1.plot(t, h)
-ax1.set(xlabel="t, с", ylabel="Высота h, км")
-
-ax2 = fig.add_subplot(3, 2, 2, projection='polar')
-ax2.plot(theta, htot)
-ax2.plot(theta_plot, Rz_plot)
-ax2.set(xlabel="theta")
-
-ax3 = fig.add_subplot(3, 2, 3)
-ax3.plot(t, vrel)
-ax3.set(xlabel="t, с", ylabel="Относительная скорость, км/с")
-
-ax4 = fig.add_subplot(3, 2, 4)
-ax4.plot(t, dr)
-ax4.set(xlabel="t, с", ylabel="Дальность полета, км")
-
-ax5 = fig.add_subplot(3, 2, 5)
-ax5.plot(t, psi_deg)
-ax5.set(xlabel="t, с", ylabel="Угол между вектором скорости и местной вертикалью")
-
-ax6 = fig.add_subplot(3, 2, 6)
-ax6.plot(dr, h)
-ax6.set(xlabel="Дальность полета, км", ylabel="Высота полета, км")
-
-plt.tight_layout(pad=3.0)
-plt.show()
+        self.t1 = np.arange(0, self.t_к1 + self.dt, self.dt)
+        self.t2 = np.arange(0, self.t_к2 + self.dt, self.dt)
