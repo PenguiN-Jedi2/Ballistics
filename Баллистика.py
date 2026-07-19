@@ -1,7 +1,12 @@
 import numpy as np
-from scipy.integrate import solve_ivp
 import matplotlib.pyplot as plt
 import pandas as pd
+from dataclasses import dataclass, field
+
+from AtmosphereModel import AtmosphereModel
+from AerodynamicsCalculator import AerodynamicsCalculator
+from GravityCalculator import GravityCalculator
+from GuidanceSystem import GuidanceSystem
 
 # Константы
 Rz = 6_371.1e3  # Радиус Земли, м
@@ -11,8 +16,36 @@ rho0 = 1.2754  # Плотность воздуха на земле, кг/м3
 deg = np.pi / 180
 
 
+@dataclass
+class StageParameters:
+    """Параметры одной ступени"""
+    initial_mass: float  # Стартовая масса, кг
+    impulse_vacuum: float  # Удельный импульс тяги в пустоте, с
+
+
+@dataclass
+class TrajectoryParameters:
+    """Параметры траектории"""
+    initial_altitude: float  # Начальная высота, м
+    initial_velocity: float  # Начальная скорость, м/с
+    initial_pitch_angle: float  # Начальный угол тангажа, рад
+    target_range: float  # Целевая дальность, м
+    coast_altitude: float = 300e3  # Приближенная высота активного участка, м
+    coast_range: float = 600e3  # Приближенная дальность активного участка, м
+
+
 class rocket():
-    def __init__(self, init_cond: dict) -> None:
+    def __init__(self,
+                 init_cond: dict,
+                 atmosphere: AtmosphereModel,
+                 aerodynamics: AerodynamicsCalculator,
+                 gravity: GravityCalculator
+                 ) -> None:
+
+        self.atmosphere = atmosphere
+        self.aerodynamics = aerodynamics
+        self.gravity = gravity
+
         self.G_01 = 75_000  # Стартовая масса, кг
         self.P_уд_п1 = 325  # Удельный импульс тяги в пустоте 1 ступени, с
         self.P_уд_п2 = 345  # Удельный импульс тяги в пустоте 2 ступени, с
@@ -42,6 +75,18 @@ class rocket():
             init_cond["X0"],
             init_cond["var_theta0"]
         ])
+
+        # Выполнение предварительных вычислений
+        self.pre_calc()
+        self.guidanceSystem = GuidanceSystem(
+            time=[self.t1, self.t2],
+            initial_pitch=90*deg,
+            final_pitch=[self.var_theta_к1, self.theta_м_опт],
+            vertical_time=self.th
+        )
+
+        self.var_theta_1 = self.guidanceSystem.stage_pitch_angle["stage_1"]
+        self.var_theta_2 = self.guidanceSystem.stage_pitch_angle["stage_2"]
 
     def pre_calc(self):
         # Тяга 1 ступени, кг
@@ -109,25 +154,6 @@ class rocket():
         self.atm_data, self.p0 = self.Get_atmosphere_data(
             "gost4401_81_geometric_height.csv")
 
-        self.var_theta_1 = self.var_theta_func(
-            self.var_theta_н1, self.var_theta_к1, self.th, self.t1)
-
-        self.var_theta_2 = self.var_theta_func(
-            self.var_theta_1[-1], self.theta_м_опт, 0, self.t2)
-
-    def var_theta_func(self, var_theta_н1, var_theta_к1, th, t):
-        t_end = t[-1]
-
-        var_theta = np.zeros_like(t)
-        for i in range(len(t)):
-            if 0 <= t[i] <= th:
-                var_theta[i] = var_theta_н1
-            else:
-                var_theta[i] = (var_theta_н1 - var_theta_к1) / \
-                    (t_end - th)**2 * (t_end - t[i])**2 + var_theta_к1
-
-        return var_theta
-
     def Get_atmosphere_data(self, path):
         atm_data = pd.read_csv(path)
         idx_p0 = np.abs(atm_data["h_m"]).argmin()
@@ -184,7 +210,7 @@ class rocket():
         m = self.G_01 - self.G_р_1 * time
 
         # Угол тангажа
-        var_theta = self.var_theta_t(self.var_theta_1, time, self.t1)
+        var_theta = self.guidanceSystem.get_properties(time)['pitch_angle']
         # print(var_theta/deg)
 
         # Центральный угол
@@ -201,34 +227,29 @@ class rocket():
         h = np.sqrt(x**2 + (Rz + y)**2) - Rz
 
         # Давление, плотность и скорость звука на высоте
-        p, rho, a = self.calculate_atm(h)
+        atm = self.atmosphere.get_properties(h)
 
         # TODO Тяга в Н
-        P = self.P_п1 * g0 - self.Sa_p0 * p/self.p0 * g0
+        P = self.P_п1 * g0 - self.Sa_p0 * atm['pressure']/self.p0 * g0
 
         # ускорение свободного падения
         g = g0 * (Rz / (Rz + h))**2
 
-        # Скоростной напор
-        q = 0.5 * rho * V**2
+        forces = self.aerodynamics.calculate_forces(
+            velocity=V,
+            altitude=h,
+            mid_area=self.S_м,
+            angle_of_attack=alpha,
+            atmosphere=self.atmosphere
+        )
 
-        # Число Маха
-        M = V/a
-
-        # Коэффициент лобового сопротивления
-        Cx = self.calculate_Cx(M)
-        Cy_alpha = self.calculate_Cy_alpha(M)
-        # Лобовое сопротивление
-        X = Cx * q * self.S_м
-        Y = Cy_alpha * q * self.S_м * alpha
-
-        dV_dt = (P * np.cos(alpha) - X) / m - g * np.sin(theta_м)
+        dV_dt = (P * np.cos(alpha) - forces['drag']) / m - g * np.sin(theta_м)
         dy_dt = V * np.sin(theta)
         dx_dt = V * np.cos(theta)
         if V == 0:
             dtheta_dt = 0
         else:
-            dtheta_dt = 1 / (m * V) * (P * np.sin(alpha) + Y) - \
+            dtheta_dt = 1 / (m * V) * (P * np.sin(alpha) + forces["lift"]) - \
                 g/V * np.cos(theta_м)
 
         return np.array([dV_dt, dy_dt, dx_dt, dtheta_dt])
@@ -244,7 +265,8 @@ class rocket():
         m = self.G_02 - self.G_р_2 * time
 
         # Угол тангажа
-        var_theta = self.var_theta_t(self.var_theta_2, time, self.t2)
+        var_theta = self.guidanceSystem.get_properties(
+            time+self.t_к2)['pitch_angle']
         # print(var_theta/deg)
 
         # Центральный угол
@@ -339,7 +361,7 @@ class rocket():
         return t1, V1, Y1, X1, theta1, t2, V2, Y2, X2, theta2
 
     def get_result(self):
-        self.pre_calc()
+
         y0 = self.y0
         t1, V1, Y1, X1, theta1, t2, V2, Y2, X2, theta2 = self.solve(y0)
 
@@ -442,7 +464,7 @@ class rocket():
         plt.tight_layout(pad=3.0)
         plt.show()
 
-    def stats(self, results):
+    def print_stats(self, results):
         t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, m, var_theta, G_01, G_02, P_01, P_п1, P_п2, G_р_1, G_р_2, mu_к1, mu_к2, G_к1, G_к2, Sa_p0, S_м, t_к1, t_к2, theta_м_опт, theta_м1 = results
         print(f"Стартовая масса 1 ступени: {G_01:.0f} кг")
         print(f"Стартовая масса 2 ступени: {G_02:.0f} кг")
@@ -473,6 +495,11 @@ class rocket():
             f"Фактическая высота АУТ: {h[-1]/1000:.2f} км")
         print(
             f"Угол атаки в конце АУТ: {alpha[-1]/deg:.2f} град")
+        print(
+            f"Угол тангажа в конце АУТ: {var_theta[-1]/deg:.2f} град")
+
+        atm = self.atmosphere.get_properties(1001)
+        print(atm)
 
 
 Init_cond = {
@@ -482,10 +509,13 @@ Init_cond = {
     "var_theta0": 90*deg
 }
 
-R1 = rocket(Init_cond)
+R1 = rocket(Init_cond,
+            atmosphere=AtmosphereModel("gost4401_81_geometric_height.csv"),
+            aerodynamics=AerodynamicsCalculator(),
+            gravity=GravityCalculator())
 
 
 results = R1.get_result()
 
 R1.print_plots(results)
-R1.stats(results)
+R1.print_stats(results)
