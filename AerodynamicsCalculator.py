@@ -46,3 +46,25 @@ class AerodynamicsCalculator:
             'mach': mach,
             'dynamic_pressure': q
         }
+
+
+def test(self):
+
+    from AtmosphereModel import AtmosphereModel
+    atm = AtmosphereModel("gost4401_81_geometric_height.csv")
+    forces = self.calculate_forces(
+        velocity=5000,
+        altitude=200e3,
+        mid_area=8.818,
+        angle_of_attack=5.72*180/3.14,
+        atmosphere=atm
+    )
+    print(forces)
+
+
+if __name__ == "__main__":
+    from AtmosphereModel import AtmosphereModel
+    atm = AtmosphereModel("gost4401_81_geometric_height.csv")
+
+    asd = AerodynamicsCalculator()
+    test(asd)

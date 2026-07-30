@@ -102,6 +102,9 @@ class GuidanceSystem:
             'pitch_angle': self.pitch_angle_interp(time)
         }
 
+    def optimization(self, pitch_angle, trajectory_angle):
+        pass
+
 
 def test():
     if __name__ == "__main__":

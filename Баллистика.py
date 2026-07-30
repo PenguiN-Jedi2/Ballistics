@@ -39,12 +39,16 @@ class rocket():
                  init_cond: dict,
                  atmosphere: AtmosphereModel,
                  aerodynamics: AerodynamicsCalculator,
-                 gravity: GravityCalculator
+                 gravity: GravityCalculator,
+                 optimization: bool
                  ) -> None:
 
         self.atmosphere = atmosphere
         self.aerodynamics = aerodynamics
         self.gravity = gravity
+        self.optimization = optimization
+
+        self.p0 = self.atmosphere.get_properties(0)['pressure']
 
         self.G_01 = 75_000  # Стартовая масса, кг
         self.P_уд_п1 = 325  # Удельный импульс тяги в пустоте 1 ступени, с
@@ -151,54 +155,6 @@ class rocket():
         # Угол наклона тангажа в конце активного участка 1 ступени
         self.var_theta_к1 = self.theta_м1
 
-        self.atm_data, self.p0 = self.Get_atmosphere_data(
-            "gost4401_81_geometric_height.csv")
-
-    def Get_atmosphere_data(self, path):
-        atm_data = pd.read_csv(path)
-        idx_p0 = np.abs(atm_data["h_m"]).argmin()
-        p0 = atm_data["P_Pa"][idx_p0]
-
-        return atm_data, p0
-
-    def calculate_atm(self, h):
-
-        idx_h = np.abs(self.atm_data["h_m"] - h).argmin()
-        # h = atm_data["h_m"][idx_h]
-        p = self.atm_data["P_Pa"][idx_h]
-        rho = self.atm_data["rho_kg_m3"][idx_h]
-        a = self.atm_data["a_m_s"][idx_h]
-
-        return p, rho, a
-
-    def calculate_Cx(self, M):
-        if 0 <= M < 0.8:
-            Cx = 0.29
-        elif 0.9 < M <= 1.068:
-            Cx = M - 0.51
-        else:
-            Cx = 0.081 + 0.5 * M**(-1)
-
-        return Cx
-
-    def calculate_Cy_alpha(self, M):
-        if 0 <= M < 0.25:
-            Cy_alpha = 2.8
-        elif 0.25 <= M < 1.1:
-            Cy_alpha = 2.9 + 0.447 * (M - 0.25)
-        elif 1.1 <= M < 1.6:
-            Cy_alpha = 3.18 - 0.66 * (M - 1.1)
-        elif 1.6 <= M < 3.55:
-            Cy_alpha = 2.85 + 0.35 * (M - 1.6)
-        else:
-            Cy_alpha = 3.55
-        return Cy_alpha
-
-    def var_theta_t(self, var_theta, time, t):
-        idx_t = np.abs(t - time).argmin()
-
-        return var_theta[idx_t]
-
     def derivatives(self, time, vec):
 
         V = vec[0]
@@ -217,7 +173,6 @@ class rocket():
         beta = np.arctan(x/(Rz + y))
 
         # Угол наклона вектора скорости к местному горизонту
-        # theta = var_theta
         theta_м = beta + theta
 
         # Угол атаки
@@ -282,35 +237,27 @@ class rocket():
         # Высота ракеты над поверхностью земли
         h = np.sqrt(x**2 + (Rz + y)**2) - Rz
 
-        # Давление, плотность и скорость звука на высоте
-        p, rho, a = self.calculate_atm(h)
-
         # TODO Тяга в Н
         P = self.P_п2 * g0
 
         # ускорение свободного падения
         g = g0 * (Rz / (Rz + h))**2
 
-        # Скоростной напор
-        q = 0.5 * rho * V**2
+        forces = self.aerodynamics.calculate_forces(
+            velocity=V,
+            altitude=h,
+            mid_area=self.S_м,
+            angle_of_attack=alpha,
+            atmosphere=self.atmosphere
+        )
 
-        # Число Маха
-        M = V/a
-
-        # Коэффициент лобового сопротивления
-        Cx = self.calculate_Cx(M)
-        Cy_alpha = self.calculate_Cy_alpha(M)
-        # Лобовое сопротивление
-        X = Cx * q * self.S_м
-        Y = Cy_alpha * q * self.S_м * alpha
-
-        dV_dt = (P * np.cos(alpha) - X) / m - g * np.sin(theta_м)
+        dV_dt = (P * np.cos(alpha) - forces["drag"]) / m - g * np.sin(theta_м)
         dy_dt = V * np.sin(theta)
         dx_dt = V * np.cos(theta)
         if V == 0:
             dtheta_dt = 0
         else:
-            dtheta_dt = 1 / (m * V) * (P * np.sin(alpha) + Y) - \
+            dtheta_dt = 1 / (m * V) * (P * np.sin(alpha) + forces["lift"]) - \
                 g/V * np.cos(theta_м)
 
         return np.array([dV_dt, dy_dt, dx_dt, dtheta_dt])
@@ -349,7 +296,7 @@ class rocket():
         X1 = y[:, 2]
         theta1 = y[:, 3]
 
-        y02 = np.array([V1[-1], Y1[-1], X1[-1], self.var_theta_2[0]])
+        y02 = np.array([V1[-1], Y1[-1], X1[-1], theta1[-1]])
 
         t2, y2 = self.rk4_system(self.derivatives_2, y02, self.t2, self.dt)
 
@@ -370,7 +317,8 @@ class rocket():
         Y = np.concatenate((Y1, Y2))
         X = np.concatenate((X1, X2))
         theta = np.concatenate((theta1, theta2))
-        var_theta = np.concatenate((self.var_theta_1, self.var_theta_2))
+        var_theta = self.guidanceSystem.pitch_angle
+        print(var_theta[-1])
 
         h = np.sqrt(X**2 + (Rz + Y)**2) - Rz
         htot = h/1000_000 + Rz/1000_000
@@ -380,7 +328,10 @@ class rocket():
         a = np.zeros_like(t, dtype=np.float32)
 
         for i in range(len(t)):
-            p[i], rho[i], a[i] = self.calculate_atm(h[i])
+            atm = self.atmosphere.get_properties(h[i])
+            p[i] = atm['pressure']
+            rho[i] = atm['density']
+            a[i] = atm['speed_of_sound']
 
         # Центральный угол
         beta = np.arctan(X/(Rz + Y))
@@ -453,6 +404,7 @@ class rocket():
         ax5.plot(t, var_theta/deg, label="Тангаж")
         ax5.plot(t, beta/deg, label="Центральный угол")
         ax5.plot(t, alpha/deg, label="Угол атаки")
+        ax5.plot(t, theta/deg, label="Угол траектории")
         ax5.set(xlabel="t, с", ylabel="Углы, град")
         ax5.legend()
 
@@ -497,6 +449,8 @@ class rocket():
             f"Угол атаки в конце АУТ: {alpha[-1]/deg:.2f} град")
         print(
             f"Угол тангажа в конце АУТ: {var_theta[-1]/deg:.2f} град")
+        print(
+            f"Угол траектории в конце АУТ: {theta[-1]/deg:.2f} град")
 
         atm = self.atmosphere.get_properties(1001)
         print(atm)
@@ -512,7 +466,8 @@ Init_cond = {
 R1 = rocket(Init_cond,
             atmosphere=AtmosphereModel("gost4401_81_geometric_height.csv"),
             aerodynamics=AerodynamicsCalculator(),
-            gravity=GravityCalculator())
+            gravity=GravityCalculator(),
+            optimization=True)
 
 
 results = R1.get_result()
