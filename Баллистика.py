@@ -17,10 +17,16 @@ deg = np.pi / 180
 
 
 @dataclass
-class StageParameters:
-    """Параметры одной ступени"""
-    initial_mass: float  # Стартовая масса, кг
-    impulse_vacuum: float  # Удельный импульс тяги в пустоте, с
+class RocketParameters:
+    """Параметры ракеты"""
+    initial_mass: list  # Стартовая масса каждой ступени, кг
+    impulse_vacuum: list  # Удельный импульс тяги в пустоте каждой ступени, с
+    fuel_mass: list  # Масса топлива каждой ступени, кг
+    thrust_vacuum: list  # Номинальная тяга в пустоте каждой ступени, кг
+    thrust_ground: list  # Номинальная тяга на земле каждой ступени, кг
+    mass_cons: list  # Массовый расход каждой ступени, кг
+    oper_time: list  # Время работы двигателя каждой ступени, с
+    diameter: list  # Диаметр ракеты, м
 
 
 @dataclass
@@ -34,19 +40,36 @@ class TrajectoryParameters:
     coast_range: float = 600e3  # Приближенная дальность активного участка, м
 
 
+RocketParam = RocketParameters(
+    initial_mass=[75_000, 20_625],
+    impulse_vacuum=[325, 345],
+    fuel_mass=[49_900, 15_695],
+    thrust_vacuum=[144_231*g0, 27_500*g0],
+    thrust_ground=[115_385*g0, 0],
+    mass_cons=[443.79, 79.71],
+    oper_time=[112.44, 196.90],
+    diameter=[3.35, 3.35]
+)
+
+
 class rocket():
     def __init__(self,
                  init_cond: dict,
                  atmosphere: AtmosphereModel,
                  aerodynamics: AerodynamicsCalculator,
                  gravity: GravityCalculator,
-                 optimization: bool
+                 rocket_param: RocketParameters,
+                 optimization: bool = False
                  ) -> None:
 
         self.atmosphere = atmosphere
         self.aerodynamics = aerodynamics
         self.gravity = gravity
         self.optimization = optimization
+        self.rocket_param = rocket_param
+
+        if self.rocket_param != None:
+            self.num_stages = len(self.rocket_param.initial_mass)
 
         self.p0 = self.atmosphere.get_properties(0)['pressure']
 
@@ -69,7 +92,7 @@ class rocket():
 
         self.var_theta_н1 = init_cond["var_theta0"]  # Начальный угол тангажа
 
-        self.dt = 1
+        self.dt = 0.1
 
         self.th = 4
 
@@ -89,8 +112,8 @@ class rocket():
             vertical_time=self.th
         )
 
-        self.var_theta_1 = self.guidanceSystem.stage_pitch_angle["stage_1"]
-        self.var_theta_2 = self.guidanceSystem.stage_pitch_angle["stage_2"]
+        self.var_theta_1 = self.guidanceSystem.stage_pitch_angle["stage_0"]
+        self.var_theta_2 = self.guidanceSystem.stage_pitch_angle["stage_1"]
 
     def pre_calc(self):
         # Тяга 1 ступени, кг
@@ -155,19 +178,32 @@ class rocket():
         # Угол наклона тангажа в конце активного участка 1 ступени
         self.var_theta_к1 = self.theta_м1
 
-    def derivatives(self, time, vec):
+    def _get_current_mass(self, stage, time) -> float:
+        return self.rocket_param.initial_mass[stage] - self.rocket_param.mass_cons[stage] * time
 
+    def _get_current_guidance_properties(self, stage, time):
+        return self.guidanceSystem.get_properties_stage(stage, time)
+
+    def _get_current_thrust_vacuum(self, stage, time):
+        return self.rocket_param.thrust_vacuum[stage]
+
+    def _get_current_thrust_ground(self, stage, time):
+        return self.rocket_param.thrust_ground[stage]
+
+    def derivatives(self, time, vec):
         V = vec[0]
         y = vec[1]
         x = vec[2]
         theta = vec[3]
 
+        stage = self.current_stage
+
         # Текущая масса ракеты
-        m = self.G_01 - self.G_р_1 * time
+        m = self._get_current_mass(stage, time)
 
         # Угол тангажа
-        var_theta = self.guidanceSystem.get_properties(time)['pitch_angle']
-        # print(var_theta/deg)
+        var_theta = self._get_current_guidance_properties(stage, time)[
+            'pitch_angle']
 
         # Центральный угол
         beta = np.arctan(x/(Rz + y))
@@ -184,8 +220,11 @@ class rocket():
         # Давление, плотность и скорость звука на высоте
         atm = self.atmosphere.get_properties(h)
 
-        # TODO Тяга в Н
-        P = self.P_п1 * g0 - self.Sa_p0 * atm['pressure']/self.p0 * g0
+        Sa_p0 = self._get_current_thrust_vacuum(
+            stage, time) - self._get_current_thrust_ground(stage, time)
+
+        P = self._get_current_thrust_vacuum(
+            stage, time) - self.Sa_p0 * atm['pressure']/self.p0 * g0
 
         # ускорение свободного падения
         g = g0 * (Rz / (Rz + h))**2
@@ -199,59 +238,6 @@ class rocket():
         )
 
         dV_dt = (P * np.cos(alpha) - forces['drag']) / m - g * np.sin(theta_м)
-        dy_dt = V * np.sin(theta)
-        dx_dt = V * np.cos(theta)
-        if V == 0:
-            dtheta_dt = 0
-        else:
-            dtheta_dt = 1 / (m * V) * (P * np.sin(alpha) + forces["lift"]) - \
-                g/V * np.cos(theta_м)
-
-        return np.array([dV_dt, dy_dt, dx_dt, dtheta_dt])
-
-    def derivatives_2(self, time, vec):
-
-        V = vec[0]
-        y = vec[1]
-        x = vec[2]
-        theta = vec[3]
-
-        # Текущая масса ракеты
-        m = self.G_02 - self.G_р_2 * time
-
-        # Угол тангажа
-        var_theta = self.guidanceSystem.get_properties(
-            time+self.t_к2)['pitch_angle']
-        # print(var_theta/deg)
-
-        # Центральный угол
-        beta = np.arctan(x/(Rz + y))
-
-        # Угол наклона вектора скорости к местному горизонту
-        # theta = var_theta
-        theta_м = beta + theta
-
-        # Угол атаки
-        alpha = var_theta - theta
-
-        # Высота ракеты над поверхностью земли
-        h = np.sqrt(x**2 + (Rz + y)**2) - Rz
-
-        # TODO Тяга в Н
-        P = self.P_п2 * g0
-
-        # ускорение свободного падения
-        g = g0 * (Rz / (Rz + h))**2
-
-        forces = self.aerodynamics.calculate_forces(
-            velocity=V,
-            altitude=h,
-            mid_area=self.S_м,
-            angle_of_attack=alpha,
-            atmosphere=self.atmosphere
-        )
-
-        dV_dt = (P * np.cos(alpha) - forces["drag"]) / m - g * np.sin(theta_м)
         dy_dt = V * np.sin(theta)
         dx_dt = V * np.cos(theta)
         if V == 0:
@@ -289,36 +275,44 @@ class rocket():
 
     def solve(self, y0):
 
-        t1, y = self.rk4_system(self.derivatives, y0, self.t1, self.dt)
+        for i in range(self.num_stages):
+            self.current_stage = i
+            oper_time_arr = np.arange(
+                0, self.rocket_param.oper_time[i] + self.dt, self.dt)
 
-        V1 = y[:, 0]
-        Y1 = y[:, 1]
-        X1 = y[:, 2]
-        theta1 = y[:, 3]
+            if i == 0:
+                init_cond = y0
+                t, y = self.rk4_system(
+                    self.derivatives, init_cond, oper_time_arr, self.dt)
+                V = y[:, 0]
+                Y = y[:, 1]
+                X = y[:, 2]
+                theta = y[:, 3]
+            else:
+                init_cond = np.array([V[-1], Y[-1], X[-1], theta[-1]])
 
-        y02 = np.array([V1[-1], Y1[-1], X1[-1], theta1[-1]])
+                t_stage, y = self.rk4_system(
+                    self.derivatives, init_cond, oper_time_arr, self.dt)
 
-        t2, y2 = self.rk4_system(self.derivatives_2, y02, self.t2, self.dt)
+                V_stage = y[:, 0]
+                Y_stage = y[:, 1]
+                X_stage = y[:, 2]
+                theta_stage = y[:, 3]
 
-        V2 = y2[:, 0]
-        Y2 = y2[:, 1]
-        X2 = y2[:, 2]
-        theta2 = y2[:, 3]
+                t = np.concatenate((t, t[-1] + t_stage))
+                V = np.concatenate((V, V_stage))
+                Y = np.concatenate((Y, Y_stage))
+                X = np.concatenate((X, X_stage))
+                theta = np.concatenate((theta, theta_stage))
 
-        return t1, V1, Y1, X1, theta1, t2, V2, Y2, X2, theta2
+        return t, V, Y, X, theta
 
     def get_result(self):
 
         y0 = self.y0
-        t1, V1, Y1, X1, theta1, t2, V2, Y2, X2, theta2 = self.solve(y0)
+        t, V, Y, X, theta = self.solve(y0)
 
-        t = np.concatenate((t1, t2+t1[-1]))
-        V = np.concatenate((V1, V2))
-        Y = np.concatenate((Y1, Y2))
-        X = np.concatenate((X1, X2))
-        theta = np.concatenate((theta1, theta2))
         var_theta = self.guidanceSystem.pitch_angle
-        print(var_theta[-1])
 
         h = np.sqrt(X**2 + (Rz + Y)**2) - Rz
         htot = h/1000_000 + Rz/1000_000
@@ -343,8 +337,8 @@ class rocket():
         l_к = Rz * beta[-1]
 
         # Тяга
-        P1 = R1.P_п1 - R1.Sa_p0 * p[:t1.shape[0]]/R1.p0
-        P2 = R1.P_п2 * np.ones_like(t2)
+        P1 = self.P_п1 - R1.Sa_p0 * p[:self.t1.shape[0]]/R1.p0
+        P2 = self.P_п2 * np.ones_like(self.t2)
 
         P = np.concatenate((P1, P2))
 
@@ -352,8 +346,8 @@ class rocket():
         M = V/a
 
         # Текущая масса ракеты
-        m1 = self.G_01 - self.G_р_1 * t1
-        m2 = self.G_02 - self.G_р_2 * t2
+        m1 = self.G_01 - self.G_р_1 * self.t1
+        m2 = self.G_02 - self.G_р_2 * self.t2
         m = np.concatenate((m1, m2))
 
         return [t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, m, var_theta, self.G_01, self.G_02, self.P_01, self.P_п1, self.P_п2, self.G_р_1, self.G_р_2, self.mu_к1, self.mu_к2, self.G_к1, self.G_к2, self.Sa_p0, self.S_м, self.t_к1, self.t_к2, self.theta_м_опт, self.theta_м1]
@@ -420,6 +414,8 @@ class rocket():
         t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, m, var_theta, G_01, G_02, P_01, P_п1, P_п2, G_р_1, G_р_2, mu_к1, mu_к2, G_к1, G_к2, Sa_p0, S_м, t_к1, t_к2, theta_м_опт, theta_м1 = results
         print(f"Стартовая масса 1 ступени: {G_01:.0f} кг")
         print(f"Стартовая масса 2 ступени: {G_02:.0f} кг")
+        print(f"Масса топлива 1 ступени: {self.G_т1:.0f} кг")
+        print(f"Масса топлива 2 ступени: {self.G_т2:.0f} кг")
         print(f"Тяга 1 ступени на земле: {P_01:.0f} кг")
         print(f"Тяга 1 ступени в пустоте: {P_п1:.0f} кг")
         print(f"Тяга 2 ступени в пустоте: {P_п2:.0f} кг")
@@ -467,7 +463,8 @@ R1 = rocket(Init_cond,
             atmosphere=AtmosphereModel("gost4401_81_geometric_height.csv"),
             aerodynamics=AerodynamicsCalculator(),
             gravity=GravityCalculator(),
-            optimization=True)
+            rocket_param=RocketParam,
+            optimization=False)
 
 
 results = R1.get_result()

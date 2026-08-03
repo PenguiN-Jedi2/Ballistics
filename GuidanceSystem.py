@@ -60,24 +60,24 @@ class GuidanceSystem:
 
         for i, t in enumerate(self.time):
             if i == 0:
-                self.stage_pitch_angle[f"stage_{i+1}"] = self.calculate_pitch_angle(
+                self.stage_pitch_angle[f"stage_{i}"] = self.calculate_pitch_angle(
                     self.initial_pitch, self.final_pitch[i], self.vertical_time, t)
 
-                self.stage_pitch_angle_interp[f"stage_{i+1}"] = interp1d(
+                self.stage_pitch_angle_interp[f"stage_{i}"] = interp1d(
                     t,
-                    self.stage_pitch_angle[f"stage_{i+1}"],
+                    self.stage_pitch_angle[f"stage_{i}"],
                     fill_value="extrapolate"  # type: ignore
                 )
                 self.flight_time = t
             else:
-                init_pitch = self.stage_pitch_angle[f"stage_{i}"][-1]
+                init_pitch = self.stage_pitch_angle[f"stage_{i-1}"][-1]
 
-                self.stage_pitch_angle[f"stage_{i+1}"] = self.calculate_pitch_angle(
+                self.stage_pitch_angle[f"stage_{i}"] = self.calculate_pitch_angle(
                     init_pitch, self.final_pitch[i], 0, t)
 
-                self.stage_pitch_angle_interp[f"stage_{i+1}"] = interp1d(
+                self.stage_pitch_angle_interp[f"stage_{i}"] = interp1d(
                     t,
-                    self.stage_pitch_angle[f"stage_{i+1}"],
+                    self.stage_pitch_angle[f"stage_{i}"],
                     fill_value="extrapolate"  # type: ignore
                 )
 
@@ -95,6 +95,12 @@ class GuidanceSystem:
             self.pitch_angle,
             fill_value="extrapolate"  # type: ignore
         )
+
+    def get_properties_stage(self, stage, time: float):
+        """Получить параметры траектории во времени"""
+        return {
+            'pitch_angle': self.stage_pitch_angle_interp[f"stage_{stage}"](time)
+        }
 
     def get_properties(self, time: float):
         """Получить параметры траектории во времени"""
