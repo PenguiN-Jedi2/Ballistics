@@ -42,9 +42,11 @@ class GuidanceSystem:
 
         pitch_angle = np.zeros_like(t)
         for i in range(len(t)):
-            if 0 <= t[i] <= vertical_time:
+            if 0 <= t[i] < vertical_time:
                 pitch_angle[i] = initial_pitch
+
             else:
+
                 pitch_angle[i] = (initial_pitch - final_pitch) / \
                     (t_end - vertical_time)**2 * \
                     (t_end - t[i])**2 + final_pitch
@@ -118,11 +120,13 @@ def test():
 
         deg = np.pi / 180
 
-        t1 = np.arange(0, 112.44 + 1, 1)
-        t2 = np.arange(0, 196.90 + 1, 1)
-        t3 = np.arange(0, 196.90 + 1, 1)
+        dt = 1
+        t1 = np.arange(0, 112.44 + dt, dt, dtype=float)
+        t2 = np.arange(0, 196.90 + dt, dt, dtype=float)
+        t3 = np.arange(0, 100 + dt, dt, dtype=float)
 
-        gs = GuidanceSystem([t1, t2, t3], 90*deg, [37.36*deg, 27.36*deg, 0], 4)
+        gs = GuidanceSystem([t1, t2, t3], 90*deg, [0.6520386743765577,
+                            0.5647722117768412, 0.4775057491771248], 4)
 
         pitch_angle = gs.pitch_angle
         pitch_angle_int = gs.get_properties(10)["pitch_angle"]/deg

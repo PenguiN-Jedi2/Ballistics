@@ -2,11 +2,13 @@ import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
 from dataclasses import dataclass, field
+from typing import Optional, Union, Dict, Type
 
 from AtmosphereModel import AtmosphereModel
 from AerodynamicsCalculator import AerodynamicsCalculator
 from GravityCalculator import GravityCalculator
 from GuidanceSystem import GuidanceSystem
+from Pre_calc import PreCalculate
 
 # Константы
 Rz = 6_371.1e3  # Радиус Земли, м
@@ -19,14 +21,15 @@ deg = np.pi / 180
 @dataclass
 class RocketParameters:
     """Параметры ракеты"""
-    initial_mass: list  # Стартовая масса каждой ступени, кг
-    impulse_vacuum: list  # Удельный импульс тяги в пустоте каждой ступени, с
-    fuel_mass: list  # Масса топлива каждой ступени, кг
-    thrust_vacuum: list  # Номинальная тяга в пустоте каждой ступени, кг
-    thrust_ground: list  # Номинальная тяга на земле каждой ступени, кг
-    mass_cons: list  # Массовый расход каждой ступени, кг
-    oper_time: list  # Время работы двигателя каждой ступени, с
-    diameter: list  # Диаметр ракеты, м
+    initial_mass: list[float]  # Стартовая масса каждой ступени, кг
+    # Удельный импульс тяги в пустоте каждой ступени, с
+    impulse_vacuum: list[float]
+    fuel_mass: list[float]  # Масса топлива каждой ступени, кг
+    thrust_vacuum: list[float]  # Номинальная тяга в пустоте каждой ступени, кг
+    thrust_ground: list[float]  # Номинальная тяга на земле каждой ступени, кг
+    mass_cons: list[float]  # Массовый расход каждой ступени, кг
+    oper_time: list[float]  # Время работы двигателя каждой ступени, с
+    diameter: list[float]  # Диаметр ракеты, м
 
 
 @dataclass
@@ -53,117 +56,117 @@ RocketParam = RocketParameters(
 
 
 class rocket():
+
     def __init__(self,
                  init_cond: dict,
                  atmosphere: AtmosphereModel,
                  aerodynamics: AerodynamicsCalculator,
                  gravity: GravityCalculator,
                  rocket_param: RocketParameters,
-                 optimization: bool = False
+                 optimization: bool = False,
+                 dt: float = 0.1
                  ) -> None:
+        """
+        Класс позволяющий определить траекторию полета ракеты
 
+        Args
+        ----
+
+        init_cond
+            Начальные условия расчета :
+                - V0 - Начальная скорость, м/с
+                - X0 - Начальная координата x, м
+                - Y0 - Начальная координата y, м
+                - pitch_angle0 - Начальный угол тангажа, рад
+
+        atmosphere
+            Модель атмосферы
+
+        aerodynamics
+            Модель расчета аэродинамики
+
+        gravity
+            Модель расчета гравитационного поля
+
+        rocket_param
+            Исходные параметры ракеты. Дата класс, содержащий основные параметры.
+            Каждый параметр задается в виде списка с параметрами каждой ступени. Количество ступеней не ограничено.
+
+                - **initial_mass**      list[float] Стартовая масса каждой ступени, кг
+                - **impulse_vacuum**    list[float] Удельный импульс тяги в пустоте каждой ступени, с
+                - **fuel_mass**         list[float] Масса топлива каждой ступени, кг
+                - **thrust_vacuum**     list[float] Номинальная тяга в пустоте каждой ступени, кг
+                - **thrust_ground**     list[float] Номинальная тяга на земле каждой ступени, кг
+                - **mass_cons**         list[float] Массовый расход каждой ступени, кг
+                - **oper_time**         list[float] Время работы двигателя каждой ступени, с
+                - **diameter**          list[float] Диаметр ступени, м
+
+        optimization
+            Оптимизатор траектории
+
+        dt
+            Временной шаг интегрирования, с
+        """
         self.atmosphere = atmosphere
         self.aerodynamics = aerodynamics
         self.gravity = gravity
         self.optimization = optimization
-        self.rocket_param = rocket_param
+        self.init_param = rocket_param
+        self.dt = dt
 
-        if self.rocket_param != None:
-            self.num_stages = len(self.rocket_param.initial_mass)
+        self.rocket_param = self.init_param
+        self.num_stages = len(self.rocket_param.initial_mass)
 
         self.p0 = self.atmosphere.get_properties(0)['pressure']
-
-        self.G_01 = 75_000  # Стартовая масса, кг
-        self.P_уд_п1 = 325  # Удельный импульс тяги в пустоте 1 ступени, с
-        self.P_уд_п2 = 345  # Удельный импульс тяги в пустоте 2 ступени, с
-        self.mu_сум = 0.08  # Суммарный относительный конечный вес
-        self.nu_01 = 0.65  # Начальное отношение веса к тяге 1 ступени
-        self.P_м1 = 110_000  # Нагрузка на мидель ракеты, кг/м2
-        self.nu_п2 = 0.75
-        self.lambda_1 = 1.4  # Отношение конечных весов ступеней
-        self.lambda_2 = 1.25  # Отношение удельных тяг в пустоте и на земле для 1 ступени
-        self.lambda_3 = 0.275  # Отношение начальных весов ступеней
-        self.P_м1 = 8_505  # Нагрузка на мидель ракеты, кг/м2
 
         self.L = 8_000e3  # Ожидаемая дальность, м
 
         self.h_к = 300e3  # Приближенная высота активного участка, м
         self.l_к = 600e3  # Приближенная дальность активного участка, м
 
-        self.var_theta_н1 = init_cond["var_theta0"]  # Начальный угол тангажа
-
-        self.dt = 0.1
-
         self.th = 4
 
         self.y0 = np.array([
             init_cond["V0"],
-            init_cond["Y0"],
             init_cond["X0"],
-            init_cond["var_theta0"]
+            init_cond["Y0"],
+            init_cond["pitch_angle0"]
         ])
+
+        self.var_theta_н1 = init_cond["pitch_angle0"]  # Начальный угол тангажа
 
         # Выполнение предварительных вычислений
         self.pre_calc()
+
         self.guidanceSystem = GuidanceSystem(
-            time=[self.t1, self.t2],
+            time=self.calc_time_arr(),
             initial_pitch=90*deg,
-            final_pitch=[self.var_theta_к1, self.theta_м_опт],
+            final_pitch=self.final_pith_stage,
             vertical_time=self.th
         )
 
-        self.var_theta_1 = self.guidanceSystem.stage_pitch_angle["stage_0"]
-        self.var_theta_2 = self.guidanceSystem.stage_pitch_angle["stage_1"]
+    def calc_time_arr(self):
+        time_arr = []
+        for time in self.rocket_param.oper_time:
+            t = np.arange(0, time + self.dt, self.dt)
+            time_arr.append(t)
+
+        return time_arr
+
+    def calc_final_pith_stage(self):
+        """Расчет угла тангажа в конце АУТ ступеней"""
+        final_pith = []
+        final_pith_stage = (10 / (len(self.rocket_param.initial_mass) - 1))
+        for i in range(len(self.rocket_param.initial_mass) - 1):
+
+            final_pith.append(self.theta_м_опт +
+                              final_pith_stage * deg * (len(self.rocket_param.initial_mass) - i - 1))
+
+        final_pith.append(self.theta_м_опт)
+
+        return final_pith
 
     def pre_calc(self):
-        # Тяга 1 ступени, кг
-        self.P_01 = self.G_01 * 1/self.nu_01
-
-        # Стартовый вес второй ступени, кг
-        self.G_02 = self.G_01 * self.lambda_3
-
-        # Тяга в пустоте 2 ступени, кг
-        self.P_п2 = self.G_02 / self.nu_п2
-
-        # Площадь миделя ракеты
-        self.S_м = self.G_01 / self.P_м1
-
-        # Относительный конечный вес 1 и 2 ступени
-        self.mu_к1 = np.sqrt(self.lambda_1 * self.mu_сум)
-        self.mu_к2 = self.mu_к1 / self.lambda_1
-
-        # Конечная масса ступеней, кг
-        self.G_к1 = self.G_01 * self.mu_к1
-        self.G_к2 = self.G_02 * self.mu_к2
-
-        # Масса конструкции 1 ступени, кг
-        self.G_отбр = self.G_к1 - self.G_02
-
-        # Масса топлива, кг
-        self.G_т1 = self.G_01 - self.G_к1
-        self.G_т2 = self.G_02 - self.G_к2
-
-        # Удельный импульс тяги на земле 1 ступени, с
-        self.P_уд_01 = self.P_уд_п1 / self.lambda_2
-
-        # Массовый расход, кг/с
-        self.G_р_1 = self.P_01 / self.P_уд_01
-        self.G_р_2 = self.P_п2 / self.P_уд_п2
-
-        # Тяга 1 ступени в пустоте
-        self.P_п1 = self.P_уд_п1 * self.G_р_1
-
-        # Разница между тягой в пустоте и тягой на земле 1 ступени
-        self.Sa_p0 = self.P_п1 - self.P_01
-
-        # Время работы двигателя, c
-        self.t_к1 = self.G_т1 / self.G_р_1
-        self.t_к2 = self.G_т2 / self.G_р_2
-
-        # Время полета 1 ступени
-
-        self.t1 = np.arange(0, self.t_к1 + self.dt, self.dt)
-        self.t2 = np.arange(0, self.t_к2 + self.dt, self.dt)
 
         # Оптимальный угол наклона касательной к траектории относительного местного горизонта, рад
         self.beta_с = (self.L - self.l_к) / Rz
@@ -172,11 +175,7 @@ class rocket():
             np.arctan((Rz * np.sin(self.beta_с)) /
                       (self.r_к - Rz * np.cos(self.beta_с)))
 
-        # Угол в конце активного участка 1 ступени
-        self.theta_м1 = self.theta_м_опт + 10 * deg
-
-        # Угол наклона тангажа в конце активного участка 1 ступени
-        self.var_theta_к1 = self.theta_м1
+        self.final_pith_stage = self.calc_final_pith_stage()
 
     def _get_current_mass(self, stage, time) -> float:
         return self.rocket_param.initial_mass[stage] - self.rocket_param.mass_cons[stage] * time
@@ -189,6 +188,19 @@ class rocket():
 
     def _get_current_thrust_ground(self, stage, time):
         return self.rocket_param.thrust_ground[stage]
+
+    def calc_thrust(self, stage, arr_time, h):
+        P = np.zeros_like(arr_time)
+        for i, time in enumerate(arr_time):
+
+            atm = self.atmosphere.get_properties(h[i])
+
+            P_vac = self._get_current_thrust_vacuum(stage, time)
+            P_ground = self._get_current_thrust_ground(stage, time)
+            Sa_p0 = P_vac - P_ground
+            P[i] = P_vac - Sa_p0 * atm['pressure']/self.p0
+
+        return P
 
     def derivatives(self, time, vec):
         V = vec[0]
@@ -223,8 +235,11 @@ class rocket():
         Sa_p0 = self._get_current_thrust_vacuum(
             stage, time) - self._get_current_thrust_ground(stage, time)
 
+        # Площадь миделя ракеты
+        S_м = np.pi * self.rocket_param.diameter[stage]**2 / 4
+
         P = self._get_current_thrust_vacuum(
-            stage, time) - self.Sa_p0 * atm['pressure']/self.p0 * g0
+            stage, time) - Sa_p0 * atm['pressure']/self.p0
 
         # ускорение свободного падения
         g = g0 * (Rz / (Rz + h))**2
@@ -232,7 +247,7 @@ class rocket():
         forces = self.aerodynamics.calculate_forces(
             velocity=V,
             altitude=h,
-            mid_area=self.S_м,
+            mid_area=S_м,
             angle_of_attack=alpha,
             atmosphere=self.atmosphere
         )
@@ -274,11 +289,16 @@ class rocket():
         return t, y
 
     def solve(self, y0):
-
+        """
+        Интегратор
+        """
         for i in range(self.num_stages):
+            # Определение текущей ступени
             self.current_stage = i
+
+            # Время работы ступени
             oper_time_arr = np.arange(
-                0, self.rocket_param.oper_time[i] + self.dt, self.dt)
+                0, self.rocket_param.oper_time[i] + self.dt, self.dt, dtype=float)
 
             if i == 0:
                 init_cond = y0
@@ -288,6 +308,11 @@ class rocket():
                 Y = y[:, 1]
                 X = y[:, 2]
                 theta = y[:, 3]
+
+                h = np.sqrt(X**2 + (Rz + Y)**2) - Rz
+
+                P = self.calc_thrust(self.current_stage, t, h)
+
             else:
                 init_cond = np.array([V[-1], Y[-1], X[-1], theta[-1]])
 
@@ -299,22 +324,29 @@ class rocket():
                 X_stage = y[:, 2]
                 theta_stage = y[:, 3]
 
+                h_stage = np.sqrt(X_stage**2 + (Rz + Y_stage)**2) - Rz
+
+                P_stage = self.calc_thrust(
+                    self.current_stage, t_stage, h_stage)
+
                 t = np.concatenate((t, t[-1] + t_stage))
                 V = np.concatenate((V, V_stage))
                 Y = np.concatenate((Y, Y_stage))
                 X = np.concatenate((X, X_stage))
                 theta = np.concatenate((theta, theta_stage))
 
-        return t, V, Y, X, theta
+                h = np.concatenate((h, h_stage))
+                P = np.concatenate((P, P_stage))
+
+        return t, V, Y, X, theta, h, P
 
     def get_result(self):
 
         y0 = self.y0
-        t, V, Y, X, theta = self.solve(y0)
+        t, V, Y, X, theta, h, P = self.solve(y0)
 
         var_theta = self.guidanceSystem.pitch_angle
 
-        h = np.sqrt(X**2 + (Rz + Y)**2) - Rz
         htot = h/1000_000 + Rz/1000_000
         # Давление, плотность и скорость звука на высоте
         p = np.zeros_like(t, dtype=np.float32)
@@ -336,24 +368,13 @@ class rocket():
         # Дальность полета ракеты
         l_к = Rz * beta[-1]
 
-        # Тяга
-        P1 = self.P_п1 - R1.Sa_p0 * p[:self.t1.shape[0]]/R1.p0
-        P2 = self.P_п2 * np.ones_like(self.t2)
-
-        P = np.concatenate((P1, P2))
-
         # Число Маха
         M = V/a
 
-        # Текущая масса ракеты
-        m1 = self.G_01 - self.G_р_1 * self.t1
-        m2 = self.G_02 - self.G_р_2 * self.t2
-        m = np.concatenate((m1, m2))
-
-        return [t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, m, var_theta, self.G_01, self.G_02, self.P_01, self.P_п1, self.P_п2, self.G_р_1, self.G_р_2, self.mu_к1, self.mu_к2, self.G_к1, self.G_к2, self.Sa_p0, self.S_м, self.t_к1, self.t_к2, self.theta_м_опт, self.theta_м1]
+        return [t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, var_theta, self.theta_м_опт]
 
     def print_plots(self, results):
-        t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, m, var_theta, G_01, G_02, P_01, P_п1, P_п2, G_р_1, G_р_2, mu_к1, mu_к2, G_к1, G_к2, Sa_p0, S_м, t_к1, t_к2, theta_м_опт, theta_м1 = results
+        t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, var_theta, theta_м_опт = results
 
         Rz_plot = np.zeros_like(t) + Rz/1000_000
         theta_plot = np.linspace(0, 2*np.pi, t.shape[0])
@@ -411,11 +432,11 @@ class rocket():
         plt.show()
 
     def print_stats(self, results):
-        t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, m, var_theta, G_01, G_02, P_01, P_п1, P_п2, G_р_1, G_р_2, mu_к1, mu_к2, G_к1, G_к2, Sa_p0, S_м, t_к1, t_к2, theta_м_опт, theta_м1 = results
-        print(f"Стартовая масса 1 ступени: {G_01:.0f} кг")
+        t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, var_theta, theta_м_опт = results
+        """ print(f"Стартовая масса 1 ступени: {G_01:.0f} кг")
         print(f"Стартовая масса 2 ступени: {G_02:.0f} кг")
-        print(f"Масса топлива 1 ступени: {self.G_т1:.0f} кг")
-        print(f"Масса топлива 2 ступени: {self.G_т2:.0f} кг")
+        # print(f"Масса топлива 1 ступени: {self.G_т1:.0f} кг")
+        # print(f"Масса топлива 2 ступени: {self.G_т2:.0f} кг")
         print(f"Тяга 1 ступени на земле: {P_01:.0f} кг")
         print(f"Тяга 1 ступени в пустоте: {P_п1:.0f} кг")
         print(f"Тяга 2 ступени в пустоте: {P_п2:.0f} кг")
@@ -428,11 +449,11 @@ class rocket():
         print(
             f"Разница между тягой в пустоте и тягой на земле 1 ступени: {Sa_p0:.0f} кг")
         print(f"Площадь миделя 1 ступени: {S_м:.3f} м2")
-        print(f"Время работы двигателей: {t_к1:.2f} с, {t_к2:.2f} с")
+        print(f"Время работы двигателей: {t_к1:.2f} с, {t_к2:.2f} с") """
         print(
             f"Оптимальный угол наклона траектории относительно местного горизонта: {theta_м_опт/deg:.2f} град")
-        print(
-            f"Угол наклона траектории относительно местного горизонта в конце 1 ступени: {theta_м1/deg:.2f} град")
+        """ print(
+            f"Угол наклона траектории относительно местного горизонта в конце 1 ступени: {theta_м1/deg:.2f} град") """
 
         print(
             f"Скорость в конце АУТ: {V[-1]/1000:.2f} км/c")
@@ -448,15 +469,12 @@ class rocket():
         print(
             f"Угол траектории в конце АУТ: {theta[-1]/deg:.2f} град")
 
-        atm = self.atmosphere.get_properties(1001)
-        print(atm)
-
 
 Init_cond = {
     "V0": 0,
-    "Y0": 0,
     "X0": 0,
-    "var_theta0": 90*deg
+    "Y0": 0,
+    "pitch_angle0": 90*deg
 }
 
 R1 = rocket(Init_cond,
