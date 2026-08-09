@@ -92,14 +92,14 @@ class rocket():
             Исходные параметры ракеты. Дата класс, содержащий основные параметры.
             Каждый параметр задается в виде списка с параметрами каждой ступени. Количество ступеней не ограничено.
 
-                - **initial_mass**      list[float] Стартовая масса каждой ступени, кг
-                - **impulse_vacuum**    list[float] Удельный импульс тяги в пустоте каждой ступени, с
-                - **fuel_mass**         list[float] Масса топлива каждой ступени, кг
-                - **thrust_vacuum**     list[float] Номинальная тяга в пустоте каждой ступени, кг
-                - **thrust_ground**     list[float] Номинальная тяга на земле каждой ступени, кг
-                - **mass_cons**         list[float] Массовый расход каждой ступени, кг
-                - **oper_time**         list[float] Время работы двигателя каждой ступени, с
-                - **diameter**          list[float] Диаметр ступени, м
+                + **initial_mass**      list[float] Стартовая масса каждой ступени, кг
+                + **impulse_vacuum**    list[float] Удельный импульс тяги в пустоте каждой ступени, с
+                + **fuel_mass**         list[float] Масса топлива каждой ступени, кг
+                + **thrust_vacuum**     list[float] Номинальная тяга в пустоте каждой ступени, кг
+                + **thrust_ground**     list[float] Номинальная тяга на земле каждой ступени, кг
+                + **mass_cons**         list[float] Массовый расход каждой ступени, кг
+                + **oper_time**         list[float] Время работы двигателя каждой ступени, с
+                + **diameter**          list[float] Диаметр ступени, м
 
         optimization
             Оптимизатор траектории
@@ -377,7 +377,7 @@ class rocket():
         t, V, Y, X, theta, h, htot, p, rho, a, beta, alpha, l_к, P, M, var_theta, theta_м_опт = results
 
         Rz_plot = np.zeros_like(t) + Rz/1000_000
-        theta_plot = np.linspace(0, 2*np.pi, t.shape[0])
+        beta_plot = np.linspace(0, 2*np.pi, t.shape[0])
 
         fig = plt.figure(figsize=(10, 8))
         ax1 = fig.add_subplot(3, 2, 1)
@@ -386,9 +386,9 @@ class rocket():
         ax1.set(xlabel="t, с", ylabel="Высота h, км")
 
         ax2 = fig.add_subplot(3, 2, 2, projection='polar')
-        ax2.plot(theta_plot, Rz_plot)
+        ax2.plot(beta_plot, Rz_plot)
         ax2.plot(beta, htot)
-        ax2.set(xlabel="theta")
+        ax2.set(xlabel="Центральный угол")
 
         ax3 = fig.add_subplot(3, 2, 3)
         ax3.grid(True, linestyle=":")
